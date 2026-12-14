@@ -57,6 +57,7 @@ autoware_agnocast_wrapper_register_node(lanelet2_map_loader_node
 ament_auto_add_library(grid_map_loader_node SHARED
   src/grid_map_loader/grid_map_loader_node.cpp
   src/grid_map_loader/costmap.cpp
+  src/grid_map_loader/lanelet_mask.cpp
 )
 if(TARGET nav2_map_server::map_io)
   target_link_libraries(grid_map_loader_node nav2_map_server::map_io)
@@ -102,6 +103,10 @@ if(BUILD_TESTING)
   ament_lint_auto_find_test_dependencies()
   add_testcase(test/grid_map_loader/test_grid_costmap.cpp)
   target_include_directories(test_grid_costmap PRIVATE src/grid_map_loader)
+  add_testcase(test/grid_map_loader/test_lanelet_mask.cpp)
+  target_include_directories(test_lanelet_mask PRIVATE src/grid_map_loader)
+  add_testcase(test/grid_map_loader/test_grid_lanelet_integration.cpp)
+  target_include_directories(test_grid_lanelet_integration PRIVATE src/grid_map_loader)
   add_testcase(test/pointcloud_map_loader/test_cylinder_box_overlap.cpp)
   add_testcase(test/pointcloud_map_loader/test_replace_with_absolute_path.cpp)
   add_testcase(test/pointcloud_map_loader/test_load_pcd_metadata.cpp)

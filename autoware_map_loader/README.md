@@ -242,6 +242,9 @@ and pass `grid_map_loader_param_path:=/absolute/path/to/params.yaml` at launch.
 | `frame_id` | `map` | Frame for the YAML origin and both grids |
 | `obstacle_threshold` | `65` | Cells with occupancy at or above this integer (1–100) seed the costmap |
 | `inflation_radius` | `0.6` | Inflation radius in metres, measured between cell centres. Zero disables inflation |
+| `use_wayarea` | `false` | Include road lanelets (`subtype=road`, using the Autoware query helper) in the drivable union |
+| `use_parkinglot` | `false` | Include parking lots and width-expanded parking spaces in the drivable union |
+| `inflate_lanelet_boundary` | `false` | Inflate non-drivable cells as obstacles before costmap generation; ignored if both area options are false |
 
 ### Published maps
 
@@ -252,12 +255,14 @@ and pass `grid_map_loader_param_path:=/absolute/path/to/params.yaml` at launch.
 
 The costmap uses the nearest obstacle's Euclidean distance and decreases
 linearly to 1 at the inflation radius. Known cells outside that radius have
-cost 0. Unknown cells retain −1. Both grids share the same frame, timestamp
-and map metadata. The launch arguments `grid_map_topic` and `costmap_topic`
+cost 0. Unknown cells retain −1 in the original mode or inside the selected
+Lanelet area. Both grids share the same frame and map metadata; in the original
+mode their timestamps also match. The launch arguments `grid_map_topic` and `costmap_topic`
 override the names shown above.
 
-Both publishers send once and retain the sample for the lifetime of the node
-using reliable, transient-local QoS with depth 1. In RViz2, set **Fixed Frame**
+Both publishers retain the latest sample for the lifetime of the node using
+reliable, transient-local QoS with depth 1. The raw grid is sent once; with
+Lanelet filtering enabled, the costmap is updated on each vector map message. In RViz2, set **Fixed Frame**
 to the configured frame, add two **Map** displays and select **Transient Local**
 durability for each. To read the cached metadata from a second terminal, run
 the following commands after sourcing the workspace.
@@ -267,9 +272,53 @@ ros2 topic echo /map/global_grid_map nav_msgs/msg/OccupancyGrid --once --field i
 ros2 topic echo /map/global_costmap nav_msgs/msg/OccupancyGrid --once --field info --qos-durability transient_local
 ```
 
-Run the focused costmap and late-subscriber tests from the workspace root.
+### Lanelet-constrained global costmap
+
+Enable either `use_wayarea` or `use_parkinglot` to subscribe to
+`autoware_map_msgs/msg/LaneletMapBin` (launch argument `input_lanelet_map`,
+default `/map/vector_map`). Both use the same extraction utilities as
+`autoware_costmap_generator`. With both enabled, the allowed region is the
+union of road, parking-lot and parking-space polygons. This is a static map,
+not a route-specific or dynamic-obstacle costmap.
 
 ```bash
-colcon test --packages-select autoware_map_loader --ctest-args -R 'grid_map_loader|grid_costmap' --output-on-failure
+ros2 launch autoware_map_loader grid_map_loader.launch.xml \
+  grid_map_path:=/absolute/path/to/grid_map.yaml \
+  grid_map_loader_param_path:="$(ros2 pkg prefix --share autoware_map_loader)/examples/grid_map_lanelet.param.yaml" \
+  input_lanelet_map:=/map/vector_map
+```
+
+The existing Lanelet2 loader must publish the complete map on that topic. The
+raw occupancy grid is unchanged. The costmap is withheld until a Lanelet map
+is received; reliable transient-local subscription also receives a previously
+published map if its publisher is alive and DDS QoS is compatible. No timer is
+required. Each incoming map is processed from the original grid, not from the
+previous mask. Failed conversion, frame mismatch or no overlapping cell centers
+produce an all-occupied costmap (100) rather than an unconstrained one.
+
+The polygons are transformed from map coordinates into grid coordinates by the
+inverse YAML origin translation and yaw, using the OccupancyGrid resolution.
+The even-odd scanline algorithm tests cell centers and unions all polygons,
+clipping the result to the original raster extent. It does not flip rows again
+(the Nav2 loader already converts image rows). It ignores height and does not
+account for vehicle footprint, lane direction or map topology; validate these
+separately before planning. Grid and Lanelet must have the same frame and
+projection; this implementation does not look up TF or reproject coordinates.
+If the upstream map publisher disappears, DDS retains the last costmap in this
+node; no freshness timeout is provided for static maps.
+
+Default fusion (`inflate_lanelet_boundary=false`): outside = 100; inside =
+original inflated PGM cost (including −1 and 100). This is equivalent to a
+max operation for known occupancy, with explicit preservation of unknown cells
+inside. Set `inflate_lanelet_boundary=true` to mark outside cells 100 before
+running the existing Euclidean inflation algorithm. Unknown inside remains −1.
+The edge of the raster itself is not an extra inflation source. Costmap updates
+refresh `header.stamp` but keep `info.map_load_time` from the static raster.
+
+Run the focused costmap, Lanelet mask, integration and late-subscriber tests
+from the workspace root.
+
+```bash
+colcon test --packages-select autoware_map_loader --ctest-args -R 'grid_map_loader|grid_costmap|lanelet_mask|grid_lanelet_integration' --output-on-failure
 colcon test-result --verbose
 ```
